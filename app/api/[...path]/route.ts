@@ -1,3 +1,5 @@
+import type { PoolClient } from "pg";
+import { passwordLengthRule, passwordMaxLength, passwordMinLength } from "../../../lib/password-rules";
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { TOTP, Secret } from "otpauth";
@@ -13,12 +15,33 @@ export const runtime="nodejs";
 const fail=(message:string)=>{throw new Error(message);};
 const roles=z.enum(["admin","gestor","vendedor"]);
 const email=z.string().trim().toLowerCase().email().max(254);
-const password=z.string().min(12,"Use pelo menos 12 caracteres na senha.").max(200);
+const password=z.string().min(passwordMinLength,passwordLengthRule).max(passwordMaxLength,passwordLengthRule);
 const short=z.string().trim().min(1).max(300);
 const uuid= (x:unknown)=>id.parse(x);
 const otp=(secret:string)=>new TOTP({issuer:"Maximus Leads",label:"Acesso administrativo",secret:Secret.fromBase32(secret)});
 const sessionCookie="maximus_session";
+const authenticatorSecret=z.string().regex(/^[A-Z2-7]{32}$/,"Chave do autenticador inválida.");
 const initialStages=[["Novo","open"],["Em atendimento","open"],["Qualificado","open"],["Proposta enviada","open"],["Ganho","won"],["Perdido","lost"]];
+
+async function createCompany(c:PoolClient,name:string,timezone="America/Sao_Paulo") {
+  const {rows:[company]}=await c.query("INSERT INTO companies(name,timezone) VALUES($1,$2) RETURNING id",[name,timezone]);
+  for (const [rank,[stage,kind]] of initialStages.entries()) {
+    await c.query("INSERT INTO stages(org,name,rank,kind) VALUES($1,$2,$3,$4)",[company.id,stage,rank,kind]);
+  }
+  return company.id;
+}
+
+async function createSession(c:PoolClient | typeof db, uid:string, org:string|null) {
+  const value=token();
+  await c.query("INSERT INTO sessions VALUES($1,$2,$3,now()+interval '12 hours')",[digest(value),uid,org]);
+  return value;
+}
+
+function sessionResponse(req:NextRequest,value:string,status=200) {
+  const res=NextResponse.json({ok:true},{status});
+  res.cookies.set(sessionCookie,value,{httpOnly:true,sameSite:"lax",path:"/",secure:(process.env.APP_ORIGIN||req.nextUrl.origin).startsWith("https:"),maxAge:43200});
+  return res;
+}
 
 async function identity(req:NextRequest) {
   const value=req.cookies.get(sessionCookie)?.value;
@@ -43,6 +66,33 @@ async function handle(req:NextRequest,{params}:{params:Promise<{path:string[]}>}
     if (raw.length>1_200_000) return NextResponse.json({error:"Arquivo muito grande."},{status:413});
     const body=raw?JSON.parse(raw):{};
     const json=NextResponse.json;
+    if (action==="signup" && post) {
+      const x=z.object({
+        name:z.string().trim().min(2,"Informe seu nome.").max(160),
+        email,
+        password,
+        passwordConfirmation:z.string().max(passwordMaxLength),
+        secret:authenticatorSecret,
+        code:z.string().regex(/^\d{6}$/,"Informe os 6 dígitos do autenticador."),
+      }).refine(data=>data.password===data.passwordConfirmation,{message:"As senhas não coincidem.",path:["passwordConfirmation"]}).parse(body);
+      await limit("signup:"+ip,15);
+      await limit("signup-email:"+x.email,8);
+      if(otp(x.secret).validate({token:x.code,window:1})===null) return json({error:"Código incorreto. Use o código atual do seu autenticador."},{status:400});
+      const value=await transaction(async c=>{
+        const reserved=await c.query(`SELECT 1 FROM invites i JOIN companies co ON co.id=i.org
+          WHERE i.email=$1 AND i.expires>now() AND co.active LIMIT 1`,[x.email]);
+        if(reserved.rowCount) return null;
+        const {rows:[account]}=await c.query(`INSERT INTO users(email,name,password,totp,platform)
+          VALUES($1,$2,$3,$4,false) ON CONFLICT(email) DO NOTHING RETURNING id`,[x.email,x.name,passwordHash(x.password),x.secret]);
+        if(!account) return null;
+        const org=await createCompany(c,x.name);
+        await c.query("INSERT INTO memberships(org,uid,role,active) VALUES($1,$2,'admin',true)",[org,account.id]);
+        await c.query("INSERT INTO audit(org,actor,action,target) VALUES($1,$2,'conta.autocadastrada',$2)",[org,account.id]);
+        return createSession(c,account.id,org);
+      });
+      if(!value) return json({error:"Não foi possível cadastrar este e-mail. Entre com a sua conta ou use o link de convite que recebeu."},{status:409});
+      return sessionResponse(req,value,201);
+    }
     if (action==="login" && post) {
       const input=z.object({email,password:z.string().min(1).max(200),code:z.string().max(10).optional(),org:z.union([id,z.literal("platform")]).optional()}).parse(body);
       await limit("login:"+ip+":"+input.email,12);
@@ -57,11 +107,7 @@ async function handle(req:NextRequest,{params}:{params:Promise<{path:string[]}>}
       if (!choice) return json({error:"Empresa indisponível."},{status:403});
       if (["platform","admin"].includes(choice.role) && (!u.totp || otp(u.totp).validate({token:input.code||"",window:1})===null))
         return json({error:"Informe o código do seu autenticador."},{status:401});
-      const value=token();
-      await db.query("INSERT INTO sessions VALUES($1,$2,$3,now()+interval '12 hours')",[digest(value),u.id,choice.id||null]);
-      const res=json({ok:true});
-      res.cookies.set(sessionCookie,value,{httpOnly:true,sameSite:"lax",path:"/",secure:(process.env.APP_ORIGIN||"").startsWith("https:"),maxAge:43200});
-      return res;
+      return sessionResponse(req,await createSession(db,u.id,choice.id||null));
     }
     if (action==="invite" && arg) {
       if (!/^[\w-]{43}$/.test(arg)) return json({error:"Convite inválido."},{status:404});
@@ -70,7 +116,7 @@ async function handle(req:NextRequest,{params}:{params:Promise<{path:string[]}>}
       if (!inv) return json({error:"Convite vencido ou utilizado."},{status:404});
       if(!post) return json({email:inv.email,company:inv.company,role:inv.role});
       await limit("invite:"+ip,15);
-      const x=z.object({name:short,password,secret:z.string().regex(/^[A-Z2-7]{32}$/).optional(),code:z.string().max(10).optional()}).parse(body);
+      const x=z.object({name:short,password,secret:authenticatorSecret.optional(),code:z.string().max(10).optional()}).parse(body);
       await transaction(async c=>{
         const claimed=await c.query("DELETE FROM invites WHERE token=$1 AND expires>now() RETURNING token",[digest(arg)]);
         if(!claimed.rowCount) fail("Convite já utilizado.");
@@ -150,8 +196,7 @@ async function handle(req:NextRequest,{params}:{params:Promise<{path:string[]}>}
         }
         const data=x.parse(body);
         Intl.DateTimeFormat("pt-BR",{timeZone:data.timezone});
-        const org=(await c.query("INSERT INTO companies(name,timezone) VALUES($1,$2) RETURNING id",[data.name,data.timezone])).rows[0].id;
-        for (const [rank,[name,kind]] of initialStages.entries()) await c.query("INSERT INTO stages(org,name,rank,kind) VALUES($1,$2,$3,$4)",[org,name,rank,kind]);
+        const org=await createCompany(c,data.name,data.timezone);
         const value=token();
         await c.query("INSERT INTO invites VALUES($1,$2,$3,'admin',now()+interval '72 hours')",[digest(value),org,data.email]);
         await c.query("INSERT INTO audit(org,actor,action) VALUES($1,$2,'empresa.criada')",[org,u.id]);
@@ -437,6 +482,11 @@ async function handle(req:NextRequest,{params}:{params:Promise<{path:string[]}>}
       if(code==="42501" || code==="23503") return NextResponse.json({error:"Registro indisponível ou operação sem permissão."},{status:403});
       console.error("Falha no banco",code);
       return NextResponse.json({error:"Não foi possível concluir a operação."},{status:500});
+    }
+    if(action==="signup"){
+      if(error instanceof z.ZodError) return NextResponse.json({error:"Confira o nome, o e-mail, as senhas e o código do autenticador."},{status:400});
+      if(message.startsWith("Limite de tentativas atingido.")) return NextResponse.json({error:message},{status:429});
+      return NextResponse.json({error:"Cadastro indisponível no momento. Tente novamente mais tarde."},{status:503});
     }
     return NextResponse.json({error:message},{status:400});
   }

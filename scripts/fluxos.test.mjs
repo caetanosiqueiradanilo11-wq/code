@@ -144,6 +144,76 @@ test("Captação, carteira, venda, atribuição e isolamento sobre PostgreSQL", 
     await appPage.close();
     t.diagnostic("Login do vendedor, indicadores, lista de vendas e ficha verificados no Chromium.");
   }
+  const signup = {
+    name:"Nova cliente", email:"nova@example.com", password, passwordConfirmation:password,
+    secret:secret.base32, code:code(),
+  };
+  await request("signup",{...signup,passwordConfirmation:"Outra senha"},null,400);
+  assert.equal((await request("session")).data.user,null);
+  const {data:pending}=await request("team",{email:"convidado@example.com",role:"vendedor"},a);
+  await request("signup",{...signup,email:"convidado@example.com",code:code()},null,409);
+  assert.equal((await request("invite/"+pending.invite)).data.role,"vendedor");
+  let newCookie;
+  if(browser){
+    const mobile=await browser.newContext(devices["iPhone 13"]);
+    const access=await mobile.newPage();
+    await access.goto(base);
+    const entrar=access.getByRole("tab",{name:"Entrar",exact:true});
+    const criar=access.getByRole("tab",{name:"Criar conta",exact:true});
+    await entrar.waitFor();
+    assert.equal(await entrar.getAttribute("aria-selected"),"true");
+    assert.equal(await criar.isVisible(),true);
+    await access.getByRole("button",{name:"Crie sua conta"}).click();
+    assert.equal(await criar.getAttribute("aria-selected"),"true");
+    const signupPanel=access.getByRole("tabpanel",{name:"Criar conta"});
+    await signupPanel.getByText("Use de 12 a 200 caracteres.").waitFor();
+    await signupPanel.getByLabel("Nome",{exact:true}).fill(signup.name);
+    await signupPanel.getByLabel("E-mail",{exact:true}).fill(signup.email);
+    const passwordField=signupPanel.getByLabel("Senha",{exact:true});
+    const confirmation=signupPanel.getByLabel("Confirmar senha",{exact:true});
+    await passwordField.fill(password);
+    await signupPanel.getByRole("button",{name:"Mostrar senhas"}).click();
+    assert.equal(await passwordField.getAttribute("type"),"text");
+    await signupPanel.getByRole("button",{name:"Ocultar senhas"}).click();
+    assert.equal(await passwordField.getAttribute("type"),"password");
+    await confirmation.fill("senha diferente");
+    await signupPanel.getByText("As senhas não coincidem.").waitFor();
+    const create=signupPanel.getByRole("button",{name:"Criar minha conta",exact:true});
+    assert.equal(await create.isEnabled(),false);
+    await confirmation.fill(password);
+    await create.click();
+    const key=await signupPanel.getByTestId("signup-authenticator-secret").textContent();
+    const authenticator=new TOTP({secret:Secret.fromBase32(key)});
+    const badCode=String((Number(authenticator.generate())+1)%1000000).padStart(6,"0");
+    await signupPanel.getByLabel("Código do autenticador",{exact:true}).fill(badCode);
+    await create.click();
+    await signupPanel.getByText("Código incorreto. Use o código atual do seu autenticador.").waitFor();
+    await signupPanel.getByLabel("Código do autenticador",{exact:true}).fill(authenticator.generate());
+    await access.route("**/api/signup",async route=>{
+      assert.equal(await signupPanel.getByRole("button",{name:"Criando conta…"}).isEnabled(),false);
+      await route.continue();
+    });
+    await create.click();
+    await access.getByRole("heading",{name:"Visão geral",exact:true}).waitFor();
+    await access.getByText("Nenhum lead por aqui ainda").waitFor();
+    const cookie=(await mobile.cookies()).find(cookie=>cookie.name==="maximus_session");
+    assert.equal(cookie.httpOnly,true);
+    newCookie=cookie.name+"="+cookie.value;
+    await mobile.close();
+    t.diagnostic("Cadastro em tela móvel, senha divergente, visibilidade, MFA e entrada automática verificados.");
+  }else{
+    newCookie=(await request("signup",{...signup,code:code()},null,201)).cookie;
+  }
+  const newIdentity=(await request("session",undefined,newCookie)).data.user;
+  assert.equal(newIdentity.role,"admin");
+  assert.equal(newIdentity.platform,false);
+  assert.notEqual(newIdentity.org,user.org);
+  const fresh=(await request("records",undefined,newCookie)).data;
+  assert.equal(fresh.stages.length,6);
+  assert.deepEqual([fresh.leads,fresh.sales,fresh.files],[[],[],[]]);
+  await request("companies",undefined,newCookie,404);
+  await request("signup",{...signup,code:code()},null,409);
+  assert.equal((await request("records",undefined,a)).data.leads.some(x=>x.id===lead.id),true);
   await request("opportunity/"+op.id,{stage:records.stages[0].id},seller);
   await request("close/"+op.id,{...closed,entry:30000,key:randomUUID()},seller);
   assert.deepEqual([(await metrics()).current.sold,(await metrics()).current.received],[100000,30000]);

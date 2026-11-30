@@ -17,6 +17,10 @@ Defina `MAXIMUS_ADMIN_EMAIL` e `MAXIMUS_ADMIN_PASSWORD` no ambiente do terminal,
 
 Use `npm run build` e `npm start` para executar a versão de produção. Configure `APP_ORIGIN` com a origem HTTPS externa efetiva. A infraestrutura deve substituir cabeçalhos de IP dos clientes no proxy confiável. A conta usada pelo servidor deve ser dedicada a este banco. Transações de CRM assumem o papel restrito `maximus_app`; operações de identidade, configuração e roteamento público usam consultas parametrizadas específicas.
 
+## Cadastro de clientes
+
+A aba **Criar conta** abre um ambiente separado para a nova empresa. O primeiro usuário é administrador desse ambiente e configura o autenticador em duas etapas antes de entrar. O cadastro inicia a sessão na hora, sem envio de e-mail. Quem já tem conta usa **Entrar**. Quem recebeu um convite válido usa o link do convite para acessar a empresa que o convidou.
+
 ## Primeiro ciclo comercial
 
 1. Entre como administrador da empresa. Em **Captação**, publique um formulário e abra **Testar**. O contato de teste aparece em **Leads** com a etiqueta **Teste** e fica fora do painel.

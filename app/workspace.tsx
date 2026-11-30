@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowDownToLine, ArrowUpRight, Bell, CalendarDays, ChartNoAxesCombined, Clock3, Columns3, DollarSign, ExternalLink, FileText, Funnel, LayoutGrid, Layers3, LogOut, Menu, Plus, Search, Settings, Sparkles, Target, Users, Wallet, X } from "lucide-react";
 
+import SignupForm, { generateAuthenticatorSecret } from "./signup-form";
+
 const nav=[["Visão geral",LayoutGrid],["Meu dia",CalendarDays],["Captação",Target],["Leads",Users],["Funil",Columns3],["Vendas",ChartNoAxesCombined],["Assistente",Sparkles],["Configurações",Settings]] as const;
 type View=typeof nav[number][0];
 type Row=Record<string,any>;
@@ -52,6 +54,7 @@ export default function Workspace(){
   const [group,setGroup]=useState("channel");
   const [mode,setMode]=useState("sold");
   const [whatsapp,setWhatsapp]=useState("");
+  const [accessTab,setAccessTab]=useState<"login"|"signup">("login");
   const [loginOptions,setLoginOptions]=useState<Row[]>([]);
   const [inviteInfo,setInviteInfo]=useState<Row|null>(null);
   const [inviteToken,setInviteToken]=useState("");
@@ -73,8 +76,7 @@ export default function Workspace(){
     const key=params.get("convite");
     if(key){
       setInviteToken(key);
-      const alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-      setSecret(Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>alphabet[n&31]).join(""));
+      setSecret(generateAuthenticatorSecret());
       api("invite/"+key).then(setInviteInfo).catch(e=>setError(e.message));
     }
     api("session").then(x=>setUser(x.user)).catch(e=>{setError(e.message);setUser(null);});
@@ -119,6 +121,11 @@ export default function Workspace(){
       setUser((await api("session")).user);
     },"",false);
   };
+  const changeAccessTab=(tab:"login"|"signup")=>{
+    setAccessTab(tab);
+    setError("");
+    setInfo("");
+  };
   if(user===undefined) return <div className="loading"><Brand/><p>Carregando…</p></div>;
   if(!user||inviteToken) return <main className="login-layout">
     <section className="login-hero"><Brand/><div className="hero-content">
@@ -126,7 +133,19 @@ export default function Workspace(){
       <p className="eyebrow"><span/> CRM COMERCIAL</p><h1>Da primeira<br/>conversa à <em>venda.</em></h1><p>Organize seus contatos, acompanhe sua equipe e saiba de onde vem cada venda.</p>
     </div><div className="hero-footer">Uma plataforma Maximus Prime</div></section>
     <section className="login-side"><div className="login-form"><Brand/><h2>{inviteToken?"Aceitar convite":"Acesse sua conta"}</h2>
-      <p>{inviteInfo?inviteInfo.company+" · "+inviteInfo.email:"Entre para acessar seu ambiente comercial."}</p>{notices}
+      <p>{inviteToken&&inviteInfo?inviteInfo.company+" · "+inviteInfo.email:accessTab==="signup"?"Crie sua conta e configure seu ambiente comercial.":"Entre para acessar seu ambiente comercial."}</p>
+      {!inviteToken&&<div className="access-tabs" role="tablist" aria-label="Acesso à ferramenta" onKeyDown={e=>{
+        if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return;
+        e.preventDefault();
+        const tab=e.key==="Home"?"login":e.key==="End"?"signup":accessTab==="login"?"signup":"login";
+        changeAccessTab(tab);
+        e.currentTarget.querySelector<HTMLButtonElement>("#access-tab-"+tab)?.focus();
+      }}>
+        {([["login","Entrar"],["signup","Criar conta"]] as const).map(([tab,label])=>
+          <button type="button" role="tab" key={tab} id={"access-tab-"+tab} aria-controls={"access-panel-"+tab}
+            aria-selected={accessTab===tab} tabIndex={accessTab===tab?0:-1} onClick={()=>changeAccessTab(tab)}>{label}</button>)}
+      </div>}
+      {notices}
       {inviteToken?inviteInfo&&<form className="stack" onSubmit={e=>{const x=formData(e);run(async()=>{
         await api("invite/"+inviteToken,{...x,secret:inviteInfo.role==="admin"?secret:undefined});
         setInviteToken("");history.replaceState(null,"","/");setUser(null);
@@ -134,13 +153,30 @@ export default function Workspace(){
         <label>Nome<input name="name" required/></label><label>Senha<input name="password" type="password" minLength={12} required/></label>
         {inviteInfo.role==="admin"&&<><p className="notice">Adicione esta chave de configuração ao seu aplicativo autenticador. Para uma conta existente com MFA, use o código da configuração atual.</p><code className="secret">{secret}</code><label>Código do autenticador<input name="code" inputMode="numeric" required/></label></>}
         <button className="primary" disabled={busy}>Ativar acesso <ArrowUpRight size={16}/></button>
-      </form>:<form className="stack" onSubmit={submitLogin}>
+      </form>:<>
+      <div role="tabpanel" id="access-panel-login" aria-labelledby="access-tab-login" hidden={accessTab!=="login"}>
+      <form className="stack" onSubmit={submitLogin}>
         <label>E-mail<input name="email" type="email" autoComplete="username" placeholder="voce@empresa.com.br" required/></label>
         <label>Senha<input name="password" type="password" autoComplete="current-password" placeholder="Sua senha" required/></label>
         {loginOptions.length>0&&<label>Empresa<select name="org" required>{loginOptions.map(o=><option key={o.id} value={o.id||"platform"}>{o.name}</option>)}</select></label>}
         <label>Código do autenticador <small>para administradores</small><input name="code" placeholder="000000" inputMode="numeric" autoComplete="one-time-code"/></label>
         <button className="primary" disabled={busy}>{busy?"Entrando…":"Entrar"} <ArrowUpRight size={16}/></button>
-      </form>}</div></section></main>;
+      </form>
+      <p className="signup-shortcut">Primeira vez aqui? <button type="button" className="plain" onClick={()=>{
+        changeAccessTab("signup");
+        document.getElementById("access-tab-signup")?.focus();
+      }}>Crie sua conta</button></p>
+      </div>
+      <div role="tabpanel" id="access-panel-signup" aria-labelledby="access-tab-signup" hidden={accessTab!=="signup"}>
+        {accessTab==="signup"&&<SignupForm onSignup={async data=>{
+          await api("signup",data);
+          const {user:newUser}=await api("session");
+          setAccessTab("login");
+          go("Visão geral");
+          setUser(newUser);
+        }} />}
+      </div>
+      </>}</div></section></main>;
 
   const table=(rows:Row[])=><div className="table-wrap"><table><thead><tr><th>Nome</th><th>Origem</th><th>Responsável</th><th>Próxima ação</th></tr></thead><tbody>{rows.map(l=><tr key={l.id}><td><button className="plain strong" onClick={()=>setSelected(l.id)}>{l.name}</button>{l.test&&<span className="pill">Teste</span>}<small>{l.email||l.phone}</small></td><td>{l.channel}<small>{l.campaign}</small></td><td>{ownerName(l.owner)}</td><td>{dateLabel(dateIn(l.next,timezone))}</td></tr>)}</tbody></table></div>;
   const period=<section className="period"><CalendarDays size={17}/><label><span className="sr-only">Data inicial</span><input type="date" value={dates.from||stats?.from||""} onChange={e=>setDates(x=>({...x,from:e.target.value,to:x.to||stats?.to||""}))}/></label><span>–</span><label><span className="sr-only">Data final</span><input type="date" value={dates.to||stats?.to||""} onChange={e=>setDates(x=>({...x,to:e.target.value,from:x.from||stats?.from||""}))}/></label></section>;
