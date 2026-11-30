@@ -1,0 +1,51 @@
+DO $$ BEGIN CREATE ROLE maximus_app NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+GRANT maximus_app TO CURRENT_USER;
+CREATE TABLE companies(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, timezone text NOT NULL DEFAULT 'America/Sao_Paulo', active boolean NOT NULL DEFAULT true);
+CREATE TABLE users(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text UNIQUE NOT NULL, name text NOT NULL, password text NOT NULL, platform boolean NOT NULL DEFAULT false, totp text);
+CREATE TABLE memberships(org uuid REFERENCES companies, uid uuid REFERENCES users, role text NOT NULL CHECK(role IN ('admin','gestor','vendedor')), active boolean NOT NULL DEFAULT true, PRIMARY KEY(org,uid));
+CREATE TABLE sessions(token text PRIMARY KEY, uid uuid NOT NULL REFERENCES users, org uuid REFERENCES companies, expires timestamptz NOT NULL);
+CREATE TABLE invites(token text PRIMARY KEY, org uuid NOT NULL REFERENCES companies, email text NOT NULL, role text NOT NULL CHECK(role IN ('admin','gestor','vendedor')), expires timestamptz NOT NULL);
+CREATE TABLE stages(org uuid NOT NULL REFERENCES companies,id uuid DEFAULT gen_random_uuid(), name text NOT NULL, rank int NOT NULL, kind text NOT NULL CHECK(kind IN ('open','won','lost')), PRIMARY KEY(org,id));
+CREATE TABLE forms(org uuid NOT NULL REFERENCES companies, id uuid DEFAULT gen_random_uuid(), slug uuid UNIQUE NOT NULL DEFAULT gen_random_uuid(), title text NOT NULL, description text NOT NULL DEFAULT '', service text NOT NULL DEFAULT '', campaign text NOT NULL DEFAULT '', fields jsonb NOT NULL, confirmation text NOT NULL, published boolean NOT NULL DEFAULT true, PRIMARY KEY(org,id));
+CREATE TABLE leads(org uuid NOT NULL REFERENCES companies,id uuid DEFAULT gen_random_uuid(), name text NOT NULL,email text,phone text,interest text NOT NULL DEFAULT '', channel text NOT NULL,campaign text NOT NULL DEFAULT '', form_id uuid, landing text NOT NULL DEFAULT '', utm jsonb NOT NULL DEFAULT '{}', test boolean NOT NULL DEFAULT false, contact_allowed boolean NOT NULL DEFAULT true, tag text NOT NULL DEFAULT '', owner uuid, created timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(org,id), FOREIGN KEY(org,owner) REFERENCES memberships(org,uid), FOREIGN KEY(org,form_id) REFERENCES forms(org,id));
+CREATE UNIQUE INDEX leads_email ON leads(org,test,email) WHERE email IS NOT NULL;
+CREATE UNIQUE INDEX leads_phone ON leads(org,test,phone) WHERE phone IS NOT NULL;
+CREATE INDEX leads_owner_created ON leads(org,owner,created);
+CREATE TABLE opportunities(org uuid NOT NULL, id uuid DEFAULT gen_random_uuid(),lead uuid NOT NULL,stage uuid NOT NULL,owner uuid,loss text, created timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(org,id), UNIQUE(org,id,lead),FOREIGN KEY(org,lead) REFERENCES leads ON DELETE CASCADE, FOREIGN KEY(org,stage) REFERENCES stages, FOREIGN KEY(org,owner) REFERENCES memberships(org,uid));
+CREATE TABLE activities(org uuid NOT NULL,id uuid DEFAULT gen_random_uuid(),lead uuid NOT NULL,kind text NOT NULL, note text NOT NULL, actor uuid, created timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(org,id),FOREIGN KEY(org,lead) REFERENCES leads ON DELETE CASCADE, FOREIGN KEY(org,actor) REFERENCES memberships(org,uid));
+CREATE TABLE tasks(org uuid NOT NULL,id uuid DEFAULT gen_random_uuid(),lead uuid NOT NULL,title text NOT NULL,due timestamptz NOT NULL,done boolean NOT NULL DEFAULT false, PRIMARY KEY(org,id),FOREIGN KEY(org,lead) REFERENCES leads ON DELETE CASCADE);
+CREATE INDEX tasks_due ON tasks(org,done,due);
+CREATE TABLE sales(org uuid NOT NULL,id uuid DEFAULT gen_random_uuid(), opportunity uuid NOT NULL,lead uuid NOT NULL,amount bigint NOT NULL CHECK(amount>0),closed date NOT NULL,owner uuid NOT NULL,source text NOT NULL DEFAULT 'manual', cancelled boolean NOT NULL DEFAULT false, PRIMARY KEY(org,id),UNIQUE(org,opportunity), FOREIGN KEY(org,opportunity,lead) REFERENCES opportunities(org,id,lead) ON DELETE CASCADE,FOREIGN KEY(org,owner) REFERENCES memberships(org,uid));
+CREATE INDEX sales_closed ON sales(org,closed);
+CREATE TABLE payments(org uuid NOT NULL,id uuid DEFAULT gen_random_uuid(),sale uuid NOT NULL,amount bigint NOT NULL CHECK(amount<>0), paid date NOT NULL,source text NOT NULL DEFAULT 'manual', PRIMARY KEY(org,id),FOREIGN KEY(org,sale) REFERENCES sales ON DELETE CASCADE);
+CREATE INDEX payments_paid ON payments(org,paid);
+CREATE TABLE reviews(org uuid NOT NULL REFERENCES companies,id uuid DEFAULT gen_random_uuid(),details jsonb NOT NULL,created timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(org,id));
+CREATE TABLE audit(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),org uuid REFERENCES companies, actor uuid, action text NOT NULL, target uuid, created timestamptz NOT NULL DEFAULT now());
+CREATE TABLE events(org uuid NOT NULL REFERENCES companies,scope text NOT NULL,key text NOT NULL,PRIMARY KEY(org,scope,key));
+CREATE TABLE integrations(org uuid NOT NULL REFERENCES companies,kind text NOT NULL, secret text NOT NULL, PRIMARY KEY(org,kind));
+CREATE TABLE rate_limits(key text PRIMARY KEY, count integer NOT NULL, expires timestamptz NOT NULL);
+CREATE FUNCTION tenant() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('maximus.org',true),'')::uuid $$;
+CREATE FUNCTION actor() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('maximus.uid',true),'')::uuid $$;
+CREATE FUNCTION staff() RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT current_setting('maximus.role',true) IN ('admin','gestor','ingest') $$;
+DO $$
+DECLARE t text; rule text;
+BEGIN
+FOREACH t IN ARRAY ARRAY['stages','forms','leads','opportunities','activities','tasks','sales','payments','reviews','events'] LOOP
+  rule := 'org = tenant()';
+  IF t = 'leads' THEN rule := rule || ' AND (staff() OR owner = actor())'; END IF;
+  IF t IN ('opportunities','activities','tasks','sales') THEN
+    rule := rule || format(' AND EXISTS(SELECT 1 FROM leads l WHERE l.org = %I.org AND l.id = %I.lead)',t,t);
+  END IF;
+  IF t = 'payments' THEN rule := rule || ' AND EXISTS(SELECT 1 FROM sales s WHERE s.org = payments.org AND s.id = payments.sale)'; END IF;
+  IF t IN ('reviews','events') THEN rule := rule || ' AND staff()'; END IF;
+  EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
+  EXECUTE format('CREATE POLICY read_scope ON %I FOR SELECT TO maximus_app USING (%s)',t,rule);
+  EXECUTE format('CREATE POLICY insert_scope ON %I FOR INSERT TO maximus_app WITH CHECK (%s)',t,rule);
+  EXECUTE format('CREATE POLICY update_scope ON %I FOR UPDATE TO maximus_app USING (%s) WITH CHECK (%s)',t,rule,rule);
+  EXECUTE format('CREATE POLICY delete_scope ON %I FOR DELETE TO maximus_app USING (%s)',t,rule);
+  EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON %I TO maximus_app',t);
+END LOOP;
+END $$;
+ALTER TABLE audit ENABLE ROW LEVEL SECURITY;
+CREATE POLICY append_audit ON audit FOR INSERT TO maximus_app WITH CHECK(org=tenant() AND actor IS NOT DISTINCT FROM actor());
+GRANT INSERT ON audit TO maximus_app;

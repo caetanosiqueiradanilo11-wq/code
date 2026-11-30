@@ -1,0 +1,11 @@
+ALTER TABLE leads ADD COLUMN prospect_key text;
+ALTER TABLE leads ADD COLUMN prospect_provider text;
+ALTER TABLE leads ADD COLUMN prospect_queried timestamptz;
+CREATE UNIQUE INDEX prospect_identity ON leads(org,prospect_provider,prospect_key) WHERE prospect_key IS NOT NULL;
+ALTER TABLE companies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE memberships ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE invites ENABLE ROW LEVEL SECURITY;
+ALTER TABLE integrations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rate_limits ENABLE ROW LEVEL SECURITY;

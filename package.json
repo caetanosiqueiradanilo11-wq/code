@@ -1,0 +1,41 @@
+{
+  "name": "maximus-leads",
+  "version": "1.0.0",
+  "description": "CRM multiempresa da Maximus Prime",
+  "scripts": {
+    "dev": "next dev --webpack",
+    "build": "next build --webpack",
+    "start": "next start",
+    "migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs",
+    "admin": "node --env-file-if-exists=.env.local scripts/admin.mjs",
+    "test": "node --test scripts/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/caetanosiqueiradanilo11-wq/code.git"
+  },
+  "bugs": {
+    "url": "https://github.com/caetanosiqueiradanilo11-wq/code/issues"
+  },
+  "homepage": "https://github.com/caetanosiqueiradanilo11-wq/code#readme",
+  "dependencies": {
+    "csv-parse": "^7.0.3",
+    "lucide-react": "^1.84.0",
+    "next": "^16.4.6",
+    "otpauth": "^9.6.0",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "embedded-postgres": "^17.12.0-beta.19",
+    "playwright-core": "^1.65.1",
+    "typescript": "^7.0.2"
+  },
+  "private": true
+}
