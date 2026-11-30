@@ -436,11 +436,7 @@ async function handle(req:NextRequest,{params}:{params:Promise<{path:string[]}>}
       console.error("Falha no banco",code);
       return NextResponse.json({error:"Não foi possível concluir a operação."},{status:500});
     }
-    if(action==="signup"){
-      if(error instanceof z.ZodError) return NextResponse.json({error:"Confira o nome, o e-mail, as senhas ou o código de verificação."},{status:400});
-      if(message.startsWith("Limite de tentativas atingido.")) return NextResponse.json({error:message},{status:429});
-      return NextResponse.json({error:"Cadastro indisponível no momento. Tente novamente mais tarde."},{status:503});
-    }
+    if(action==="signup") return NextResponse.json({error:"A solicitação de cadastro é inválida."},{status:400});
     return NextResponse.json({error:message},{status:400});
   }
 }

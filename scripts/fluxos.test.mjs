@@ -175,7 +175,20 @@ test("Captação, carteira, venda, atribuição e isolamento sobre PostgreSQL", 
   }
   const signup={name:"Nova cliente",email:"nova@example.com",password,passwordConfirmation:password};
   await request("signup",{...signup,passwordConfirmation:"Outra senha"},null,400);
-  await request("signup",{...signup,email:"falha@example.com"},null,503);
+  const failedMail=await request("signup",{...signup,email:"falha@example.com"},null,503);
+  assert.match(failedMail.data.error,/Não foi possível enviar o código/);
+  assert.ok(failedMail.data.reference);
+  assert.match(logs,/providerStatus: 503/);
+  assert.doesNotMatch(logs,/falha@example.com|chave-local-de-teste|segredo-local-de-teste-com-32-caracteres/);
+  await client.query("ALTER TABLE pending_signups RENAME TO pending_signups_before_migrate");
+  try {
+    const noMigration=await request("signup",{...signup,email:"migracao@example.com"},null,503);
+    assert.match(noMigration.data.error,/banco de dados do cadastro ainda está sendo preparado/);
+    assert.match(logs,/schema_not_ready/);
+    assert.equal(delivered.some(mail=>mail.to[0]==="migracao@example.com"),false);
+  } finally {
+    await client.query("ALTER TABLE pending_signups_before_migrate RENAME TO pending_signups");
+  }
   assert.equal((await client.query("SELECT 1 FROM pending_signups WHERE email='falha@example.com'")).rowCount,0);
   const {data:pendingInvite}=await request("team",{email:"convidado@example.com",role:"vendedor"},a);
   await request("signup",{...signup,email:"convidado@example.com"},null,409);
@@ -205,8 +218,19 @@ test("Captação, carteira, venda, atribuição e isolamento sobre PostgreSQL", 
   const resumed=await request("signup",{...signup,email:retryEmail});
   assert.notEqual(resumed.cookie,resent.cookie);
   await request("signup/verify",{code:mailCode(retryEmail)},started.cookie,410);
-  const verified=await request("signup/verify",{code:mailCode(retryEmail)},resumed.cookie,201);
-  await request("signup/verify",{code:mailCode(retryEmail)},resumed.cookie,410);
+  const confirmationCode=mailCode(retryEmail);
+  const concurrent=await Promise.all([1,2].map(()=>fetch(base+"/api/signup/verify",{
+    method:"POST",headers:{cookie:resumed.cookie,"content-type":"application/json"},
+    body:JSON.stringify({code:confirmationCode})
+  })));
+  assert.deepEqual(concurrent.map(response=>response.status).sort(),[201,410]);
+  const session=concurrent.find(response=>response.status===201).headers.getSetCookie()
+    .find(value=>value.startsWith("maximus_session=")).split(";")[0];
+  const verified={cookie:session};
+  const {rows:[counts]}=await client.query(`SELECT count(DISTINCT u.id)::int AS users,count(m.org)::int AS workspaces
+    FROM users u JOIN memberships m ON m.uid=u.id WHERE u.email=$1`,[retryEmail]);
+  assert.deepEqual(counts,{users:1,workspaces:1});
+  await request("signup/verify",{code:confirmationCode},resumed.cookie,410);
   assert.equal((await request("session",undefined,verified.cookie)).data.user.email,retryEmail);
   const cappedEmail="limite@example.com";
   const capped=await request("signup",{...signup,email:cappedEmail});

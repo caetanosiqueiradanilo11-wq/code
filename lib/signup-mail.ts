@@ -1,9 +1,22 @@
-export class SignupMailError extends Error {}
+export class SignupMailError extends Error {
+  constructor(
+    message: string,
+    readonly reason: "configuration" | "provider" | "transport",
+    readonly diagnostic: { missing?: string[]; providerStatus?: number } = {},
+  ) {
+    super(message);
+  }
+}
 
 export async function sendSignupCode(email: string, code: string) {
   const key = process.env.RESEND_API_KEY;
   const from = process.env.SIGNUP_EMAIL_FROM;
-  if (!key || !from) throw new SignupMailError("O envio de e-mail ainda não está configurado.");
+  if (!key?.trim() || !from?.trim()) {
+    const missing = [];
+    if (!key?.trim()) missing.push("RESEND_API_KEY");
+    if (!from?.trim()) missing.push("SIGNUP_EMAIL_FROM");
+    throw new SignupMailError("O envio do código por e-mail ainda não está disponível.", "configuration", { missing });
+  }
 
   const endpoint = process.env.NODE_ENV === "development" && process.env.SIGNUP_MAIL_TEST_URL
     ? process.env.SIGNUP_MAIL_TEST_URL
@@ -30,11 +43,11 @@ export async function sendSignupCode(email: string, code: string) {
       redirect:"error",
       cache:"no-store",
     });
-    if(!response.ok) {
-      console.warn("Falha no provedor de e-mail de cadastro", response.status);
-      throw new Error("Falha no provedor");
+    if (!response.ok) {
+      throw new SignupMailError("Não foi possível enviar o código. Tente novamente em instantes.", "provider", { providerStatus: response.status });
     }
-  } catch {
-    throw new SignupMailError("Não foi possível enviar o código. Tente novamente em instantes.");
+  } catch (cause) {
+    if (cause instanceof SignupMailError) throw cause;
+    throw new SignupMailError("Não foi possível enviar o código. Tente novamente em instantes.", "transport");
   }
 }

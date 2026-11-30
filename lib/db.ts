@@ -38,9 +38,11 @@ export async function transaction<T>(fn: (client: PoolClient) => Promise<T>, sco
 export function audit(c: PoolClient, scope: Scope, action: string, target?: string) {
   return c.query("INSERT INTO audit(org,actor,action,target) VALUES($1,$2,$3,$4)",[scope.org,scope.uid,action,target]);
 }
+export class RateLimitError extends Error {}
+
 export async function limit(key: string, max: number, client: PoolClient | Pool = db) {
   const {rows:[row]} = await client.query(`INSERT INTO rate_limits VALUES($1,1,now()+interval '10 minutes')
   ON CONFLICT(key) DO UPDATE SET count=CASE WHEN rate_limits.expires < now() THEN 1 ELSE rate_limits.count+1 END,
   expires=CASE WHEN rate_limits.expires < now() THEN excluded.expires ELSE rate_limits.expires END RETURNING count`,[digest(key)]);
-  if (row.count > max) throw new Error("Limite de tentativas atingido. Tente novamente em alguns minutos.");
+  if (row.count > max) throw new RateLimitError("Limite de tentativas atingido. Tente novamente em alguns minutos.");
 }

@@ -32,3 +32,5 @@ input.check{height:18px;width:18px;min-height:0;flex:none}
 .field-error{color:#8c301f}
 .verification-actions{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
 .verification-actions .plain{min-height:44px;text-decoration:underline;text-underline-offset:3px;font-weight:700}
+.signup-error{display:block}
+.signup-error small{display:block;margin-top:4px;color:inherit;overflow-wrap:anywhere}

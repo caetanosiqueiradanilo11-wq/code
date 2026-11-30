@@ -5,7 +5,7 @@ import { Eye, EyeOff } from "lucide-react";
 import { passwordLengthRule, passwordMaxLength, passwordMinLength } from "../lib/password-rules";
 
 type Pending = { maskedEmail:string; resendAt:number; expiresAt:number; serverNow:number };
-type SignupResponse = { pending?:Pending|null; error?:string; restart?:boolean };
+type SignupResponse = { pending?:Pending|null; error?:string; reference?:string; restart?:boolean };
 
 export function generateAuthenticatorSecret() {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -34,6 +34,7 @@ export default function SignupForm({ onVerified }: { onVerified: () => Promise<v
   const [editing,setEditing]=useState(false);
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState("");
+  const [reference,setReference]=useState("");
   const [feedback,setFeedback]=useState("");
   const [busy,setBusy]=useState<""|"start"|"verify"|"resend">("");
   const [now,setNow]=useState(0);
@@ -49,7 +50,12 @@ export default function SignupForm({ onVerified }: { onVerified: () => Promise<v
   useEffect(()=>{
     const controller=new AbortController();
     requestSignup("",undefined,controller.signal).then(({result,ok})=>{
-      if(!ok) throw new Error(result.error);
+      if(controller.signal.aborted) return;
+      if(!ok) {
+        setError(result.error||"Não foi possível consultar seu cadastro. Tente novamente.");
+        setReference(result.reference||"");
+        return;
+      }
       if(result.pending) {
         const clientNow=Date.now();
         setPending(result.pending);
@@ -79,6 +85,7 @@ export default function SignupForm({ onVerified }: { onVerified: () => Promise<v
     if(sending.current) return;
     sending.current=true;
     setError("");
+    setReference("");
     setFeedback("");
     setBusy(action);
     try {
@@ -96,6 +103,7 @@ export default function SignupForm({ onVerified }: { onVerified: () => Promise<v
           setEditing(false);
         }
         setError(result.error||"Não foi possível concluir a solicitação. Tente novamente.");
+        setReference(result.reference||"");
         return;
       }
       if(action==="verify") await onVerified();
@@ -128,6 +136,10 @@ export default function SignupForm({ onVerified }: { onVerified: () => Promise<v
     if(password===confirmation) void run("start",{name,email,password,passwordConfirmation:confirmation});
   }
 
+  const errorNotice=error&&<div className="notice error signup-error" role="alert">
+    <p>{error}</p>{reference&&<small>Referência de suporte {reference}</small>}
+  </div>;
+
   if(loading) return <p role="status">Verificando se há um cadastro pendente…</p>;
 
   if(verifying && pending) return (
@@ -141,7 +153,7 @@ export default function SignupForm({ onVerified }: { onVerified: () => Promise<v
         <input name="code" ref={codeInput} inputMode="numeric" autoComplete="one-time-code"
           required pattern="[0-9]{6}" maxLength={6} title="Digite os 6 dígitos recebidos por e-mail." />
       </label>
-      {error&&<p className="notice error" role="alert">{error}</p>}
+      {errorNotice}
       {feedback&&<p className="notice success" role="status">{feedback}</p>}
       <button className="primary" disabled={Boolean(busy)}>{busy==="verify"?"Confirmando…":"Confirmar e-mail"}</button>
       <div className="verification-actions">
@@ -151,6 +163,7 @@ export default function SignupForm({ onVerified }: { onVerified: () => Promise<v
         <button type="button" className="plain" disabled={Boolean(busy)} onClick={()=>{
           setEditing(true);
           setError("");
+          setReference("");
           setFeedback("");
         }}>Corrigir e-mail</button>
       </div>
@@ -180,9 +193,9 @@ export default function SignupForm({ onVerified }: { onVerified: () => Promise<v
           aria-invalid={mismatch} aria-describedby={mismatch?"signup-password-mismatch":undefined} />
         {mismatch&&<small id="signup-password-mismatch" className="field-error" role="alert">As senhas não coincidem.</small>}
       </div>
-      {error&&<p className="notice error" role="alert">{error}</p>}
+      {errorNotice}
       <button className="primary" disabled={Boolean(busy)||mismatch}>{busy==="start"?"Enviando código…":"Criar minha conta"}</button>
-      {editing&&<button className="plain" type="button" disabled={Boolean(busy)} onClick={()=>{setEditing(false);setError("");}}>Voltar ao código</button>}
+      {editing&&<button className="plain" type="button" disabled={Boolean(busy)} onClick={()=>{setEditing(false);setError("");setReference("");}}>Voltar ao código</button>}
     </form>
   );
 }
