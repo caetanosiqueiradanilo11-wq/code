@@ -30,3 +30,5 @@ input.check{height:18px;width:18px;min-height:0;flex:none}
 .password-control .icon-btn{position:absolute;top:1px;right:1px;width:43px;min-height:43px;border:0;background:transparent}
 .password-control .icon-btn:hover{background:#f0f1f3}
 .field-error{color:#8c301f}
+.verification-actions{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.verification-actions .plain{min-height:44px;text-decoration:underline;text-underline-offset:3px;font-weight:700}

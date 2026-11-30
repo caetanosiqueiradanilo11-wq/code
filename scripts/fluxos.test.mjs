@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHmac, randomUUID, scryptSync } from "node:crypto";
 import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import EmbeddedPostgres from "embedded-postgres";
 import { Secret, TOTP } from "otpauth";
 import { chromium, devices } from "playwright-core";
@@ -35,8 +36,36 @@ test("Captação, carteira, venda, atribuição e isolamento sobre PostgreSQL", 
   await client.query("INSERT INTO users(email,name,password,platform,totp) VALUES('root@example.com','Admin', $1,true,$2)",[hash,secret.base32]);
   const port=await freePort();
   const base="http://127.0.0.1:"+port;
+  const delivered=[];
+  const mailServer=createHttpServer(async(req,res)=>{
+    if(req.headers.authorization!=="Bearer chave-local-de-teste"){
+      res.writeHead(401).end();
+      return;
+    }
+    let raw="";
+    for await(const chunk of req) raw+=chunk;
+    const mail=JSON.parse(raw);
+    if(mail.to[0]==="falha@example.com"){
+      res.writeHead(503).end();
+      return;
+    }
+    delivered.push(mail);
+    res.writeHead(200,{"content-type":"application/json"}).end('{"id":"entrega-local"}');
+  });
+  await new Promise(resolve=>mailServer.listen(0,"127.0.0.1",resolve));
+  t.after(()=>new Promise(resolve=>mailServer.close(resolve)));
+  const mailCode=email=>{
+    const message=delivered.findLast(mail=>mail.to[0]===email);
+    assert.ok(message);
+    assert.match(message.subject,/Maximus Prime/);
+    assert.match(message.html,/10 minutos/);
+    const value=message.text.match(/\b\d{6}\b/)?.[0];
+    assert.ok(value);
+    assert.ok(message.html.includes(value));
+    return value;
+  };
   const app=spawn(process.execPath,["node_modules/next/dist/bin/next","dev","--webpack","--hostname","127.0.0.1","--port",String(port)],{
-    env:{...process.env,DATABASE_URL:`postgresql://postgres:integration-test@127.0.0.1:${dbPort}/postgres`,APP_ORIGIN:base,OPENAI_API_KEY:"",PROSPECT_API_URL:"",PROSPECT_API_KEY:"",PROSPECT_API_NAME:"",NEXT_TELEMETRY_DISABLED:"1"}
+    env:{...process.env,DATABASE_URL:`postgresql://postgres:integration-test@127.0.0.1:${dbPort}/postgres`,APP_ORIGIN:base,OPENAI_API_KEY:"",PROSPECT_API_URL:"",PROSPECT_API_KEY:"",PROSPECT_API_NAME:"",NEXT_TELEMETRY_DISABLED:"1",RESEND_API_KEY:"chave-local-de-teste",SIGNUP_EMAIL_FROM:"Maximus Prime <maximus@example.com>",SIGNUP_CODE_SECRET:"segredo-local-de-teste-com-32-caracteres",SIGNUP_MAIL_TEST_URL:"http://127.0.0.1:"+mailServer.address().port}
   });
   let logs="";
   app.stdout.on("data",chunk=>{logs+=chunk;});
@@ -51,7 +80,7 @@ test("Captação, carteira, venda, atribuição e isolamento sobre PostgreSQL", 
     const res=await fetch(base+"/api/"+path,{method:data===undefined?"GET":"POST",headers:{...(cookie?{cookie}:{}),...(data===undefined?{}:{"content-type":"application/json"}),...headers},body:data===undefined?undefined:JSON.stringify(data)});
     const raw=await res.text();
     assert.equal(res.status,status,path+" "+raw+" "+logs.slice(-1500));
-    return {data:res.headers.get("content-type")?.includes("json")?JSON.parse(raw):raw,cookie:res.headers.get("set-cookie")?.split(";")[0]};
+    return {data:res.headers.get("content-type")?.includes("json")?JSON.parse(raw):raw,cookie:res.headers.getSetCookie().find(value=>value.startsWith("maximus_session="))?.split(";")[0] || res.headers.getSetCookie().find(value=>value.startsWith("maximus_pending_signup="))?.split(";")[0]};
   }
   const code=()=>new TOTP({secret}).generate();
   const login=async(email,admin=true)=> (await request("login",{email,password,code:admin?code():undefined})).cookie;
@@ -144,66 +173,93 @@ test("Captação, carteira, venda, atribuição e isolamento sobre PostgreSQL", 
     await appPage.close();
     t.diagnostic("Login do vendedor, indicadores, lista de vendas e ficha verificados no Chromium.");
   }
-  const signup = {
-    name:"Nova cliente", email:"nova@example.com", password, passwordConfirmation:password,
-    secret:secret.base32, code:code(),
-  };
+  const signup={name:"Nova cliente",email:"nova@example.com",password,passwordConfirmation:password};
   await request("signup",{...signup,passwordConfirmation:"Outra senha"},null,400);
-  assert.equal((await request("session")).data.user,null);
-  const {data:pending}=await request("team",{email:"convidado@example.com",role:"vendedor"},a);
-  await request("signup",{...signup,email:"convidado@example.com",code:code()},null,409);
-  assert.equal((await request("invite/"+pending.invite)).data.role,"vendedor");
+  await request("signup",{...signup,email:"falha@example.com"},null,503);
+  assert.equal((await client.query("SELECT 1 FROM pending_signups WHERE email='falha@example.com'")).rowCount,0);
+  const {data:pendingInvite}=await request("team",{email:"convidado@example.com",role:"vendedor"},a);
+  await request("signup",{...signup,email:"convidado@example.com"},null,409);
+  assert.equal((await request("invite/"+pendingInvite.invite)).data.role,"vendedor");
+
+  const retryEmail="retomar@example.com";
+  const started=await request("signup",{...signup,email:retryEmail});
+  const oldCode=mailCode(retryEmail);
+  assert.equal((await request("signup",undefined,started.cookie)).data.pending.maskedEmail,"r***@e***.com");
+  assert.equal((await request("session",undefined,started.cookie)).data.user,null);
+  assert.equal((await client.query("SELECT 1 FROM users WHERE email=$1",[retryEmail])).rowCount,0);
+  assert.ok(started.data.pending.resendAt-started.data.pending.serverNow<=60000);
+  assert.ok(started.data.pending.expiresAt-started.data.pending.serverNow>599000);
+  await request("records",undefined,started.cookie,401);
+  await request("signup/resend",{},started.cookie,429);
+  await client.query("UPDATE pending_signups SET code_expires=now()-interval '1 second',resend_at=now()-interval '1 second' WHERE email=$1",[retryEmail]);
+  assert.match((await request("signup/verify",{code:oldCode},started.cookie,410)).data.error,/expirou/);
+  const resent=await request("signup/resend",{},started.cookie);
+  const newCode=mailCode(retryEmail);
+  assert.notEqual(newCode,oldCode);
+  await request("signup/verify",{code:oldCode},started.cookie,400);
+  await request("signup/resend",{},started.cookie,429);
+  const wrongCode=String((Number(newCode)+1)%1000000).padStart(6,"0");
+  for(let i=0;i<4;i++) await request("signup/verify",{code:wrongCode},started.cookie,i===3?429:400);
+  await request("signup/verify",{code:newCode},started.cookie,429);
+  await client.query("UPDATE pending_signups SET resend_at=now()-interval '1 second' WHERE email=$1",[retryEmail]);
+  const resumed=await request("signup",{...signup,email:retryEmail});
+  assert.notEqual(resumed.cookie,resent.cookie);
+  await request("signup/verify",{code:mailCode(retryEmail)},started.cookie,410);
+  const verified=await request("signup/verify",{code:mailCode(retryEmail)},resumed.cookie,201);
+  await request("signup/verify",{code:mailCode(retryEmail)},resumed.cookie,410);
+  assert.equal((await request("session",undefined,verified.cookie)).data.user.email,retryEmail);
+  const cappedEmail="limite@example.com";
+  const capped=await request("signup",{...signup,email:cappedEmail});
+  await client.query("UPDATE pending_signups SET sends=8,resend_at=now()-interval '1 second' WHERE email=$1",[cappedEmail]);
+  assert.match((await request("signup/resend",{},capped.cookie,429)).data.error,/Limite de envios/);
+  assert.equal(delivered.filter(mail=>mail.to[0]===cappedEmail).length,1);
+  await request("login",{email:retryEmail,password});
+  await request("login",{email:"root@example.com",password},null,401);
+
   let newCookie;
   if(browser){
     const mobile=await browser.newContext(devices["iPhone 13"]);
     const access=await mobile.newPage();
     await access.goto(base);
-    const entrar=access.getByRole("tab",{name:"Entrar",exact:true});
-    const criar=access.getByRole("tab",{name:"Criar conta",exact:true});
-    await entrar.waitFor();
-    assert.equal(await entrar.getAttribute("aria-selected"),"true");
-    assert.equal(await criar.isVisible(),true);
+    await access.getByRole("tab",{name:"Entrar",exact:true}).waitFor();
     await access.getByRole("button",{name:"Crie sua conta"}).click();
-    assert.equal(await criar.getAttribute("aria-selected"),"true");
-    const signupPanel=access.getByRole("tabpanel",{name:"Criar conta"});
-    await signupPanel.getByText("Use de 12 a 200 caracteres.").waitFor();
-    await signupPanel.getByLabel("Nome",{exact:true}).fill(signup.name);
-    await signupPanel.getByLabel("E-mail",{exact:true}).fill(signup.email);
-    const passwordField=signupPanel.getByLabel("Senha",{exact:true});
-    const confirmation=signupPanel.getByLabel("Confirmar senha",{exact:true});
-    await passwordField.fill(password);
-    await signupPanel.getByRole("button",{name:"Mostrar senhas"}).click();
-    assert.equal(await passwordField.getAttribute("type"),"text");
-    await signupPanel.getByRole("button",{name:"Ocultar senhas"}).click();
-    assert.equal(await passwordField.getAttribute("type"),"password");
-    await confirmation.fill("senha diferente");
-    await signupPanel.getByText("As senhas não coincidem.").waitFor();
-    const create=signupPanel.getByRole("button",{name:"Criar minha conta",exact:true});
-    assert.equal(await create.isEnabled(),false);
-    await confirmation.fill(password);
-    await create.click();
-    const key=await signupPanel.getByTestId("signup-authenticator-secret").textContent();
-    const authenticator=new TOTP({secret:Secret.fromBase32(key)});
-    const badCode=String((Number(authenticator.generate())+1)%1000000).padStart(6,"0");
-    await signupPanel.getByLabel("Código do autenticador",{exact:true}).fill(badCode);
-    await create.click();
-    await signupPanel.getByText("Código incorreto. Use o código atual do seu autenticador.").waitFor();
-    await signupPanel.getByLabel("Código do autenticador",{exact:true}).fill(authenticator.generate());
+    const panel=access.getByRole("tabpanel",{name:"Criar conta"});
+    async function fillSignup(email){
+      await panel.getByLabel("Nome",{exact:true}).fill(signup.name);
+      await panel.getByLabel("E-mail",{exact:true}).fill(email);
+      await panel.getByLabel("Senha",{exact:true}).fill(password);
+      await panel.getByLabel("Confirmar senha",{exact:true}).fill(password);
+      await panel.getByRole("button",{name:"Criar minha conta",exact:true}).click();
+    }
     await access.route("**/api/signup",async route=>{
-      assert.equal(await signupPanel.getByRole("button",{name:"Criando conta…"}).isEnabled(),false);
+      if(route.request().method()==="POST") assert.equal(await panel.getByRole("button",{name:"Enviando código…"}).isEnabled(),false);
       await route.continue();
     });
-    await create.click();
+    await fillSignup("errado@example.com");
+    await panel.getByText("Enviamos um código de verificação para seu e-mail",{exact:false}).waitFor();
+    await panel.getByText("e***@e***.com",{exact:true}).waitFor();
+    assert.equal(await panel.getByRole("button",{name:/Reenviar código/}).isEnabled(),false);
+    await panel.getByRole("button",{name:"Corrigir e-mail"}).click();
+    await fillSignup(signup.email);
+    await panel.getByText("n***@e***.com",{exact:true}).waitFor();
+    assert.equal((await client.query("SELECT 1 FROM pending_signups WHERE email='errado@example.com'")).rowCount,0);
+    await access.reload();
+    await access.getByRole("tab",{name:"Criar conta"}).click();
+    await panel.getByText("n***@e***.com",{exact:true}).waitFor();
+    const entered=mailCode(signup.email);
+    await panel.getByLabel("Código de verificação").fill(entered);
+    await panel.getByRole("button",{name:"Confirmar e-mail"}).click();
     await access.getByRole("heading",{name:"Visão geral",exact:true}).waitFor();
-    await access.getByText("Nenhum lead por aqui ainda").waitFor();
     const cookie=(await mobile.cookies()).find(cookie=>cookie.name==="maximus_session");
     assert.equal(cookie.httpOnly,true);
     newCookie=cookie.name+"="+cookie.value;
     await mobile.close();
-    t.diagnostic("Cadastro em tela móvel, senha divergente, visibilidade, MFA e entrada automática verificados.");
+    t.diagnostic("Cadastro móvel, correção de endereço, retomada e confirmação com entrega HTTP de teste verificados.");
   }else{
-    newCookie=(await request("signup",{...signup,code:code()},null,201)).cookie;
+    const pendingSignup=await request("signup",signup);
+    newCookie=(await request("signup/verify",{code:mailCode(signup.email)},pendingSignup.cookie,201)).cookie;
   }
+  assert.equal((await client.query("SELECT 1 FROM users WHERE email=$1 AND email_verified_at IS NOT NULL",[signup.email])).rowCount,1);
   const newIdentity=(await request("session",undefined,newCookie)).data.user;
   assert.equal(newIdentity.role,"admin");
   assert.equal(newIdentity.platform,false);
@@ -212,7 +268,7 @@ test("Captação, carteira, venda, atribuição e isolamento sobre PostgreSQL", 
   assert.equal(fresh.stages.length,6);
   assert.deepEqual([fresh.leads,fresh.sales,fresh.files],[[],[],[]]);
   await request("companies",undefined,newCookie,404);
-  await request("signup",{...signup,code:code()},null,409);
+  await request("signup",signup,null,409);
   assert.equal((await request("records",undefined,a)).data.leads.some(x=>x.id===lead.id),true);
   await request("opportunity/"+op.id,{stage:records.stages[0].id},seller);
   await request("close/"+op.id,{...closed,entry:30000,key:randomUUID()},seller);

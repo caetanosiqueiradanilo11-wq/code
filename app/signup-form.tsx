@@ -1,69 +1,167 @@
 "use client";
 
-import { useCallback, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { passwordLengthRule, passwordMaxLength, passwordMinLength } from "../lib/password-rules";
 
-export type SignupDetails = {
-  name: string;
-  email: string;
-  password: string;
-  passwordConfirmation: string;
-  secret: string;
-  code: string;
-};
+type Pending = { maskedEmail:string; resendAt:number; expiresAt:number; serverNow:number };
+type SignupResponse = { pending?:Pending|null; error?:string; restart?:boolean };
 
 export function generateAuthenticatorSecret() {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
   return Array.from(crypto.getRandomValues(new Uint8Array(32)), n => alphabet[n & 31]).join("");
 }
 
-export default function SignupForm({ onSignup }: { onSignup: (data: SignupDetails) => Promise<void> }) {
-  const [password, setPassword] = useState("");
-  const [confirmation, setConfirmation] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [secret, setSecret] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const sending = useRef(false);
-  const mismatch = confirmation.length > 0 && password !== confirmation;
-  const passwordType = showPassword ? "text" : "password";
-  const focusCode = useCallback((input: HTMLInputElement | null) => { input?.focus(); }, []);
+async function requestSignup(action="", data?:Record<string,string>, signal?:AbortSignal) {
+  const response=await fetch("/api/signup"+action,{
+    method:data?"POST":"GET",
+    headers:data?{"Content-Type":"application/json"}:undefined,
+    body:data?JSON.stringify(data):undefined,
+    cache:"no-store",
+    signal,
+  });
+  const result:SignupResponse=await response.json();
+  return { result, ok:response.ok };
+}
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (sending.current || password !== confirmation) return;
-    if (!secret) {
-      setSecret(generateAuthenticatorSecret());
-      return;
-    }
-    const fields = new FormData(event.currentTarget);
-    sending.current = true;
-    setBusy(true);
+export default function SignupForm({ onVerified }: { onVerified: () => Promise<void> }) {
+  const [name,setName]=useState("");
+  const [email,setEmail]=useState("");
+  const [password,setPassword]=useState("");
+  const [confirmation,setConfirmation]=useState("");
+  const [showPassword,setShowPassword]=useState(false);
+  const [pending,setPending]=useState<Pending|null>(null);
+  const [editing,setEditing]=useState(false);
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState("");
+  const [feedback,setFeedback]=useState("");
+  const [busy,setBusy]=useState<""|"start"|"verify"|"resend">("");
+  const [now,setNow]=useState(0);
+  const [clockOffset,setClockOffset]=useState(0);
+  const sending=useRef(false);
+  const codeInput=useRef<HTMLInputElement>(null);
+  const emailInput=useRef<HTMLInputElement>(null);
+  const mismatch=confirmation.length>0 && password!==confirmation;
+  const passwordType=showPassword?"text":"password";
+  const remaining=pending?Math.max(0,Math.ceil((pending.resendAt-now-clockOffset)/1000)):0;
+  const verifying=Boolean(pending && !editing);
+
+  useEffect(()=>{
+    const controller=new AbortController();
+    requestSignup("",undefined,controller.signal).then(({result,ok})=>{
+      if(!ok) throw new Error(result.error);
+      if(result.pending) {
+        const clientNow=Date.now();
+        setPending(result.pending);
+        setNow(clientNow);
+        setClockOffset(result.pending.serverNow-clientNow);
+      }
+    }).catch(()=>{
+      if(!controller.signal.aborted) setError("Não foi possível consultar seu cadastro. Tente novamente.");
+    }).finally(()=>{
+      if(!controller.signal.aborted) setLoading(false);
+    });
+    return ()=>controller.abort();
+  },[]);
+
+  useEffect(()=>{
+    if(!verifying || !pending) return;
+    const timer=window.setInterval(()=>setNow(Date.now()),500);
+    return ()=>window.clearInterval(timer);
+  },[verifying,pending]);
+
+  useEffect(()=>{
+    if(verifying) codeInput.current?.focus();
+    else if(editing) emailInput.current?.focus();
+  },[verifying,editing]);
+
+  async function run(action:"start"|"verify"|"resend", fields:Record<string,string>) {
+    if(sending.current) return;
+    sending.current=true;
     setError("");
+    setFeedback("");
+    setBusy(action);
     try {
-      await onSignup({
-        name: String(fields.get("name")),
-        email: String(fields.get("email")),
-        password,
-        passwordConfirmation: confirmation,
-        secret,
-        code: String(fields.get("code")),
-      });
-    } catch (cause) {
-      setError(cause instanceof Error && !(cause instanceof TypeError)
-        ? cause.message
-        : "Não foi possível concluir o cadastro. Verifique a conexão e tente novamente.");
+      const path=action==="start"?"":"/"+action;
+      const {result,ok}=await requestSignup(path,fields);
+      if(result.pending) {
+        const clientNow=Date.now();
+        setPending(result.pending);
+        setNow(clientNow);
+        setClockOffset(result.pending.serverNow-clientNow);
+      }
+      if(!ok) {
+        if(result.restart) {
+          setPending(null);
+          setEditing(false);
+        }
+        setError(result.error||"Não foi possível concluir a solicitação. Tente novamente.");
+        return;
+      }
+      if(action==="verify") await onVerified();
+      if(action==="start") {
+        setEditing(false);
+        setShowPassword(false);
+        setPassword("");
+        setConfirmation("");
+      }
+      if(action==="resend") {
+        if(codeInput.current) codeInput.current.value="";
+        codeInput.current?.focus();
+        setFeedback("Enviamos um novo código para seu e-mail.");
+      }
+    } catch {
+      setError("Não foi possível concluir a solicitação. Verifique a conexão e tente novamente.");
     } finally {
-      sending.current = false;
-      setBusy(false);
+      sending.current=false;
+      setBusy("");
     }
   }
 
+  function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(verifying) {
+      const fields=new FormData(event.currentTarget);
+      void run("verify",{code:String(fields.get("code"))});
+      return;
+    }
+    if(password===confirmation) void run("start",{name,email,password,passwordConfirmation:confirmation});
+  }
+
+  if(loading) return <p role="status">Verificando se há um cadastro pendente…</p>;
+
+  if(verifying && pending) return (
+    <form className="stack" onSubmit={submit}>
+      <div>
+        <h3>Confirme seu e-mail</h3>
+        <p>Enviamos um código de verificação para seu e-mail <strong>{pending.maskedEmail}</strong>.</p>
+        <small>O código é válido por 10 minutos e só pode ser usado uma vez.</small>
+      </div>
+      <label>Código de verificação
+        <input name="code" ref={codeInput} inputMode="numeric" autoComplete="one-time-code"
+          required pattern="[0-9]{6}" maxLength={6} title="Digite os 6 dígitos recebidos por e-mail." />
+      </label>
+      {error&&<p className="notice error" role="alert">{error}</p>}
+      {feedback&&<p className="notice success" role="status">{feedback}</p>}
+      <button className="primary" disabled={Boolean(busy)}>{busy==="verify"?"Confirmando…":"Confirmar e-mail"}</button>
+      <div className="verification-actions">
+        <button type="button" className="outline" onClick={()=>void run("resend",{})} disabled={Boolean(busy)||remaining>0}>
+          {busy==="resend"?"Enviando…":remaining>0?`Reenviar código (${remaining} s)`:"Reenviar código"}
+        </button>
+        <button type="button" className="plain" disabled={Boolean(busy)} onClick={()=>{
+          setEditing(true);
+          setError("");
+          setFeedback("");
+        }}>Corrigir e-mail</button>
+      </div>
+    </form>
+  );
+
   return (
     <form className="stack" onSubmit={submit}>
-      <label>Nome<input name="name" autoComplete="name" required minLength={2} maxLength={160} /></label>
-      <label>E-mail<input name="email" type="email" autoComplete="email" maxLength={254} required /></label>
+      {editing&&<p>Informe o endereço correto e preencha a senha para enviar um código ao novo e-mail.</p>}
+      <label>Nome<input name="name" autoComplete="name" required minLength={2} maxLength={160} value={name} onChange={e=>setName(e.target.value)} /></label>
+      <label>E-mail<input ref={emailInput} name="email" type="email" autoComplete="email" maxLength={254} required value={email} onChange={e=>setEmail(e.target.value)} /></label>
       <div className="password-field">
         <label htmlFor="signup-password">Senha</label>
         <div className="password-control">
@@ -79,20 +177,12 @@ export default function SignupForm({ onSignup }: { onSignup: (data: SignupDetail
         <label htmlFor="signup-confirmation">Confirmar senha</label>
         <input id="signup-confirmation" name="passwordConfirmation" type={passwordType} autoComplete="new-password" required
           maxLength={passwordMaxLength} value={confirmation} onChange={e=>setConfirmation(e.target.value)}
-          aria-invalid={mismatch} aria-describedby={mismatch ? "signup-password-mismatch" : undefined} />
+          aria-invalid={mismatch} aria-describedby={mismatch?"signup-password-mismatch":undefined} />
         {mismatch&&<small id="signup-password-mismatch" className="field-error" role="alert">As senhas não coincidem.</small>}
       </div>
-      {secret&&<div className="stack">
-        <div>
-          <h3>Proteja seu acesso</h3>
-          <p>Adicione esta chave ao seu aplicativo autenticador e digite o código de 6 dígitos.</p>
-          <code className="secret" data-testid="signup-authenticator-secret">{secret}</code>
-        </div>
-        <label>Código do autenticador<input name="code" inputMode="numeric" autoComplete="one-time-code"
-          required pattern="[0-9]{6}" maxLength={6} ref={focusCode} /></label>
-      </div>}
       {error&&<p className="notice error" role="alert">{error}</p>}
-      <button className="primary" disabled={busy||mismatch}>{busy ? "Criando conta…" : "Criar minha conta"}</button>
+      <button className="primary" disabled={Boolean(busy)||mismatch}>{busy==="start"?"Enviando código…":"Criar minha conta"}</button>
+      {editing&&<button className="plain" type="button" disabled={Boolean(busy)} onClick={()=>{setEditing(false);setError("");}}>Voltar ao código</button>}
     </form>
   );
 }

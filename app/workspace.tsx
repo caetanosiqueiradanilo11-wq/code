@@ -133,7 +133,7 @@ export default function Workspace(){
       <p className="eyebrow"><span/> CRM COMERCIAL</p><h1>Da primeira<br/>conversa à <em>venda.</em></h1><p>Organize seus contatos, acompanhe sua equipe e saiba de onde vem cada venda.</p>
     </div><div className="hero-footer">Uma plataforma Maximus Prime</div></section>
     <section className="login-side"><div className="login-form"><Brand/><h2>{inviteToken?"Aceitar convite":"Acesse sua conta"}</h2>
-      <p>{inviteToken&&inviteInfo?inviteInfo.company+" · "+inviteInfo.email:accessTab==="signup"?"Crie sua conta e configure seu ambiente comercial.":"Entre para acessar seu ambiente comercial."}</p>
+      <p>{inviteToken&&inviteInfo?inviteInfo.company+" · "+inviteInfo.email:accessTab==="signup"?"Crie sua conta e confirme seu endereço de e-mail.":"Entre para acessar seu ambiente comercial."}</p>
       {!inviteToken&&<div className="access-tabs" role="tablist" aria-label="Acesso à ferramenta" onKeyDown={e=>{
         if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return;
         e.preventDefault();
@@ -159,7 +159,7 @@ export default function Workspace(){
         <label>E-mail<input name="email" type="email" autoComplete="username" placeholder="voce@empresa.com.br" required/></label>
         <label>Senha<input name="password" type="password" autoComplete="current-password" placeholder="Sua senha" required/></label>
         {loginOptions.length>0&&<label>Empresa<select name="org" required>{loginOptions.map(o=><option key={o.id} value={o.id||"platform"}>{o.name}</option>)}</select></label>}
-        <label>Código do autenticador <small>para administradores</small><input name="code" placeholder="000000" inputMode="numeric" autoComplete="one-time-code"/></label>
+        <label>Código do autenticador <small>se você usa autenticação em duas etapas</small><input name="code" placeholder="000000" inputMode="numeric" autoComplete="one-time-code"/></label>
         <button className="primary" disabled={busy}>{busy?"Entrando…":"Entrar"} <ArrowUpRight size={16}/></button>
       </form>
       <p className="signup-shortcut">Primeira vez aqui? <button type="button" className="plain" onClick={()=>{
@@ -168,8 +168,7 @@ export default function Workspace(){
       }}>Crie sua conta</button></p>
       </div>
       <div role="tabpanel" id="access-panel-signup" aria-labelledby="access-tab-signup" hidden={accessTab!=="signup"}>
-        {accessTab==="signup"&&<SignupForm onSignup={async data=>{
-          await api("signup",data);
+        {accessTab==="signup"&&<SignupForm onVerified={async()=>{
           const {user:newUser}=await api("session");
           setAccessTab("login");
           go("Visão geral");

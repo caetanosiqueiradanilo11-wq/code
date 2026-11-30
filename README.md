@@ -19,7 +19,15 @@ Use `npm run build` e `npm start` para executar a versão de produção. Configu
 
 ## Cadastro de clientes
 
-A aba **Criar conta** abre um ambiente separado para a nova empresa. O primeiro usuário é administrador desse ambiente e configura o autenticador em duas etapas antes de entrar. O cadastro inicia a sessão na hora, sem envio de e-mail. Quem já tem conta usa **Entrar**. Quem recebeu um convite válido usa o link do convite para acessar a empresa que o convidou.
+A aba **Criar conta** envia um código de seis dígitos que vale por 10 minutos. Somente após confirmar o endereço, o cadastro cria um ambiente isolado e abre a sessão. O cadastro pendente pode ser retomado no mesmo navegador ou preenchendo novamente os dados e a senha original. Administradores que já usam autenticador e convites administrativos continuam com o fluxo anterior.
+
+Antes de habilitar o cadastro em produção, aplique as migrações com `npm run migrate` no PostgreSQL. O envio usa o Resend. Verifique no Resend o domínio ou subdomínio do endereço remetente seguindo os registros DNS indicados pelo serviço e configure as variáveis abaixo no servidor.
+
+- `RESEND_API_KEY` — chave do Resend com permissão de envio, guardada como Secret.
+- `SIGNUP_EMAIL_FROM` — remetente em domínio verificado, por exemplo `Maximus Prime <cadastro@seudominio.com.br>`.
+- `SIGNUP_CODE_SECRET` — segredo aleatório com pelo menos 32 caracteres. Gere com `openssl rand -hex 32`, guarde como Secret e mantenha o valor estável entre implantações.
+
+Os testes de integração usam um servidor HTTP local que recebe os e-mails de teste no formato enviado ao Resend. Para validar a entrega real após configurar o serviço, conclua um cadastro com um endereço que você controla e confira o recebimento e a confirmação na própria tela.
 
 ## Primeiro ciclo comercial
 
